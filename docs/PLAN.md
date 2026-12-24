@@ -315,3 +315,10 @@ Windows, Linux and Android is OSI-licensed (the agents use the OS trust store an
 moved to WebRTC M150 with Apache-2.0 BoringSSL). Releases are signed with interim self-signed
 (Windows) and GPG (Linux) keys and the Android release key; the project website, policies and CI
 are ready for a SignPath Foundation application (`docs/SIGNPATH-APPLICATION.md`).
+
+macOS (24 Dec 2026, the Mac session's ninth round): the macOS daemon takes the `device.playbooks`
+push; a main-thread UI that cannot start, or panics, ends its session as an error; the bundle and
+the PKG sign with a Developer ID when one is named, else with the project's interim self-signed
+certificate (`packaging/macos/README.md`), else ad hoc. Windows gates on the merge: rustfmt,
+clippy and 710 Rust tests green. The macOS build and its unattended end-to-end run are the Mac
+session's own and were not repeated here.

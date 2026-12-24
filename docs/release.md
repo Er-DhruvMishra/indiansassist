@@ -289,20 +289,23 @@ Built on a Mac with Xcode and its command-line tools, Rust (`aarch64-apple-darwi
    tab. MDM admins also get `packaging/macos/IndiansAssist-PPPC.mobileconfig` (Accessibility pre-granted; Screen
    Recording can only be approved by a person, once per Mac).
 3. **Release prerequisites the operator must supply** (section 17.1). Until all exist, every macOS artifact is signed
-   ad hoc, its row says `signed: false`, and it must not be presented as signed:
+   with the project's self-signed certificate when `~/.indiansassist/signing/` holds it (made once by
+   `agent/scripts/macos-signing-identity.sh`; the PKG then gets a detached `<pkg>.sig`), else ad hoc. Either way
+   Gatekeeper warns, its row says `signed: false`, and it must not be presented as signed
+   (`packaging/macos/README.md` has the fingerprints and how to check a download):
    - an Apple Developer Program membership;
    - a **Developer ID Application** certificate (signs the app, `ia-service` and the worker app);
    - a **Developer ID Installer** certificate (signs the PKG);
    - notarization credentials for `notarytool` (an App Store Connect API key or an app-specific password, saved with
      `xcrun notarytool store-credentials <profile>`).
-4. With them, the signing steps are: sign each binary and app with the Developer ID Application identity and the
-   hardened runtime (`codesign --force --options runtime --timestamp --sign "Developer ID Application: <name> (<team>)"`)
-   in place of the ad hoc `codesign --sign -` in `macos-bundle.sh` and `macos-pkg.sh` (the scripts sign ad hoc today;
-   pass the identity there); sign the PKG with `productsign --sign "Developer ID Installer: <name> (<team>)"`; submit
-   the zip and the PKG with `xcrun notarytool submit <file> --keychain-profile <profile> --wait`; staple with
-   `xcrun stapler staple` (the app before zipping it, and the PKG); check with `spctl --assess -vv` and
-   `pkgutil --check-signature`. Then mark the zip signed in `AGENT_DIST_DIR/manifest.signed.json` and set
-   `"signed": true` in the macOS PKG row.
+4. With them, the signing steps are: run `macos-bundle.sh` and `macos-pkg.sh` with
+   `IA_MAC_APP_IDENTITY="Developer ID Application: <name> (<team>)"`, which signs each binary and app with that
+   identity, the hardened runtime and a timestamp, and `macos-pkg.sh` also with
+   `IA_MAC_INSTALLER_IDENTITY="Developer ID Installer: <name> (<team>)"`, which signs the PKG with `productsign` and
+   writes `"signed": true` in its row; submit the zip and the PKG with
+   `xcrun notarytool submit <file> --keychain-profile <profile> --wait`; staple with `xcrun stapler staple` (the app
+   before zipping it, and the PKG); check with `spctl --assess -vv` and `pkgutil --check-signature`. Then mark the zip
+   signed in `AGENT_DIST_DIR/manifest.signed.json`.
 5. TCC grants follow the signing identity: after re-signing, grant Screen Recording and Accessibility again, then run
    the manual checks on a Mac that is not a developer machine: a real capture and a click with the grants, chat and a
    file, the PKG installing and enrolling, and its uninstall script (macOS unattended sessions are still an open item,
