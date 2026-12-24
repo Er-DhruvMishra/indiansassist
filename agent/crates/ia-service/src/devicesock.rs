@@ -47,9 +47,6 @@ pub enum Step {
     /// The org's playbook catalogue changed while connected (`device.playbooks`, rule 9.3):
     /// replace the manifest queued runs are checked against ([`replace_manifest`]).
     ///
-    /// Not on macOS yet: its runtime is the Mac session's, and until it adds the arm there the
-    /// frame plans to [`Step::Ignore`] so that build keeps its exhaustive match.
-    #[cfg(not(target_os = "macos"))]
     Playbooks(Vec<ia_core::playbook::ManifestEntry>),
     /// Store the receipt and, when somebody is there, show the §6.4 toast.
     Receipt(serde_json::Value),
@@ -157,14 +154,8 @@ pub fn replace_manifest(
     n
 }
 
-#[cfg(not(target_os = "macos"))]
 fn playbooks_step(playbooks: &[serde_json::Value]) -> Step {
     Step::Playbooks(manifest_entries(playbooks))
-}
-
-#[cfg(target_os = "macos")]
-fn playbooks_step(_playbooks: &[serde_json::Value]) -> Step {
-    Step::Ignore
 }
 
 /// Which server error codes mean "stop retrying with this identity" (§3.4: `device_disabled`
@@ -483,7 +474,6 @@ mod tests {
     /// Rule 9.3 after connect: a playbook the org adds while the device is online arrives as
     /// `device.playbooks`, the service swaps its manifest, and a queued run of it passes the
     /// same check that refused it a moment earlier. One the push no longer lists stops passing.
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_playbooks_push_replaces_the_manifest_so_a_playbook_added_after_connect_runs() {
         use sha2::{Digest, Sha256};

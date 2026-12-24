@@ -7,14 +7,16 @@
 #         a release bundle never has it.
 # --out   where IndiansAssist.app is written (default agent/target/macos).
 #
-# The bundle is signed ad hoc (`codesign -s -`, section 17.1): no paid identity is assumed, so the
-# artefact is "not signed for distribution". TCC grants attach to the signing identity, and an ad
-# hoc identity changes with every build, so a person re-grants Screen Recording and Accessibility
-# after rebuilding. Nothing is installed: the bundle is only written under --out.
+# A release bundle is signed with the identity macos-sign-lib.sh finds: a Developer ID in
+# IA_MAC_APP_IDENTITY, else the project's self-signed certificate, else ad hoc (section 17.1). TCC
+# grants attach to the signing identity. An ad hoc one changes with every build, so a person
+# re-grants Screen Recording and Accessibility after each; a certificate keeps the grants.
+# Nothing is installed: the bundle is only written under --out.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$here/.." && pwd)
+. "$here/scripts/macos-sign-lib.sh"
 features="media,macos,gui"
 out="$here/target/macos"
 dev=0
@@ -54,9 +56,12 @@ plutil -lint "$app/Contents/Info.plist" >/dev/null
 if [ "$dev" = 1 ]; then
     codesign --force --sign - --timestamp=none --identifier com.indiansassist.agent \
         --requirements '=designated => identifier "com.indiansassist.agent"' "$app"
+    codesign --verify --strict "$app"
+    note="signed ad hoc: not signed for distribution"
 else
-    codesign --force --sign - --timestamp=none --identifier com.indiansassist.agent "$app"
+    ia_sign_init
+    ia_codesign com.indiansassist.agent "$app"
+    note=$(ia_sign_note)
 fi
-codesign --verify --strict "$app"
 
-echo "$app ($version, features $features, signed ad hoc: not signed for distribution)"
+echo "$app ($version, features $features, $note)"

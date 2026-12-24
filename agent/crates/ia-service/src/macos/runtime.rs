@@ -707,6 +707,10 @@ async fn apply(shared: &Arc<MacShared>, step: Step) -> Option<Disconnect> {
                 *p = *policy;
             }
         }
+        Step::Playbooks(playbooks) => {
+            let n = crate::devicesock::replace_manifest(&shared.playbooks, playbooks);
+            tracing::info!(playbooks = n, "the playbook catalogue changed");
+        }
         Step::Receipt(receipt) => store_receipt(shared, &receipt),
         Step::TamperAcknowledged { ids } => {
             if let Ok(mut outbox) = shared.outbox.lock() {

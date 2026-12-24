@@ -19,12 +19,14 @@
 # The scripts (packaging/macos/pkg/scripts) stop the old jobs before an upgrade and bootstrap the new ones.
 #
 # The binaries trust the region keys in IA_TOKEN_PUBKEYS (comma-separated base64url) at build time, as the other
-# release builds do. Signing is ad hoc (section 17.1): "not signed for distribution"; a Developer ID Installer
-# identity and notarization are release prerequisites (docs/release.md).
+# release builds do. macos-sign-lib.sh picks the identity of the programs inside (a Developer ID in
+# IA_MAC_APP_IDENTITY, the project's self-signed certificate, else ad hoc); IA_MAC_INSTALLER_IDENTITY, a Developer ID
+# Installer identity, signs the package itself (packaging/macos/README.md).
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$here/.." && pwd)
+. "$here/scripts/macos-sign-lib.sh"
 out="$here/target/macos-pkg"
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -67,12 +69,11 @@ cp "$repo/packaging/macos/launchd/com.indiansassist.desktop.plist" "$lib/LaunchA
 chmod 0755 "$inst/ia-service" "$app/Contents/MacOS/ia-desktop" "$inst/uninstall.sh"
 chmod 0644 "$lib/LaunchDaemons/"*.plist "$lib/LaunchAgents/"*.plist
 
-# Ad hoc signatures. The daemon and the worker check each other's signature against their own signer
-# (section 17.3), so both are signed the same way, with fixed identifiers.
-codesign --force --sign - --timestamp=none --identifier com.indiansassist.service "$inst/ia-service"
-codesign --force --sign - --timestamp=none --identifier com.indiansassist.desktop "$app"
-codesign --verify --strict "$inst/ia-service"
-codesign --verify --strict --deep "$app"
+# The daemon and the worker check each other's signature against their own signer (section 17.3), so
+# both are signed the same way, with fixed identifiers.
+ia_sign_init
+ia_codesign com.indiansassist.service "$inst/ia-service"
+ia_codesign com.indiansassist.desktop "$app"
 
 # The integrity list, after signing (signing changes the bytes).
 sha() { shasum -a 256 "$1" | awk '{print $1}'; }
@@ -85,7 +86,7 @@ chmod 0644 "$inst/manifest.json"
 
 pkg="IndiansAssist-Agent-$version-macos-$arch.pkg"
 mkdir -p "$out"
-rm -f "$out/$pkg"
+rm -f "$out/$pkg" "$out/$pkg.sig"
 # No extended attributes in the payload (they would ship as AppleDouble `._` entries, which Installer turns back
 # into attributes); the signatures are embedded, so stripping them leaves both valid (checked again below). A
 # build run from inside a sandboxed tool keeps `com.apple.provenance`, which the kernel re-applies; that one is
@@ -104,13 +105,26 @@ plutil -replace 0.BundleOverwriteAction -string upgrade "$comp"
 pkgbuild --root "$stage" --component-plist "$comp" --scripts "$repo/packaging/macos/pkg/scripts" --identifier com.indiansassist.agent.pkg \
     --version "$version" --install-location / --ownership recommended "$out/$pkg" >&2
 
+# The package itself. Only a Developer ID Installer identity goes inside it: `installer` refuses a package whose
+# embedded certificate it does not trust, and takes an unsigned one. So the self-signed identity signs the programs in
+# the payload and writes a detached <pkg>.sig, and `signed` stays false.
+signed=false
+if [ -n "${IA_MAC_INSTALLER_IDENTITY:-}" ]; then
+    productsign --sign "$IA_MAC_INSTALLER_IDENTITY" --timestamp "$out/$pkg" "$out/$pkg.signed" >&2
+    mv "$out/$pkg.signed" "$out/$pkg"
+    pkgutil --check-signature "$out/$pkg" >&2
+    signed=true
+fi
+ia_sign_detached "$out/$pkg"
+echo "macos-pkg: the programs are $(ia_sign_note)" >&2
+
 # The release-manifest row (installerBuildSchema plus the bare `file`), and the dist manifest the api serves from
 # (`<AGENT_MSI_DIST_DIR>/macos/manifest.json`, installerDistManifestSchema).
 case "$arch" in
     arm64) min_os="macOS 12.3+ on Apple silicon" ;;
     *) min_os="macOS 12.3+ on Intel" ;;
 esac
-row=$(printf '{"platform":"macos","format":"pkg","arch":"%s","version":"%s","size":%s,"sha256":"%s","signed":false,"minOs":"%s","file":"%s"}' \
-    "$arch" "$version" "$(size "$out/$pkg")" "$(sha "$out/$pkg")" "$min_os" "$pkg")
+row=$(printf '{"platform":"macos","format":"pkg","arch":"%s","version":"%s","size":%s,"sha256":"%s","signed":%s,"minOs":"%s","file":"%s"}' \
+    "$arch" "$version" "$(size "$out/$pkg")" "$(sha "$out/$pkg")" "$signed" "$min_os" "$pkg")
 printf '{"v":1,"builds":[%s]}\n' "$row" >"$out/manifest.json"
 echo "$row"
