@@ -7,6 +7,7 @@ packaging/macos/
   Info.plist.in                      the portable app's Info.plist (bundle id, the indiansassist:// URL type)
   launchd/com.indiansassist.agent.plist     unattended: the root LaunchDaemon (section 17.3)
   launchd/com.indiansassist.desktop.plist   unattended: the per-login LaunchAgent worker (Aqua only)
+  indiansassist-macos-selfsigned.cer the public half of the self-signed signing identity
   IndiansAssist-PPPC.mobileconfig    MDM privacy-profile TEMPLATE (fill @TEAM_ID@ and two UUIDs)
 agent/scripts/
   macos-bundle.sh [--dev] [--out d]  builds the agent, assembles and signs IndiansAssist.app
@@ -43,6 +44,11 @@ Gatekeeper warns about the last two: macOS trusts only a notarized Developer ID 
 RSA 3072, three years, in a keychain of its own. It changes no other keychain, no trust setting and not the keychain
 search list. Back up the folder offline and publish only `indiansassist-macos-selfsigned.cer`. macOS ties the Screen
 Recording and Accessibility grants to the certificate, so they survive updates signed with it and end with a new one.
+
+The current certificate is `indiansassist-macos-selfsigned.cer` in this folder, valid 24 Dec 2026 to 24 Dec 2029:
+
+- SHA-256 `b0117d50398b0165222401ad7e05acb20bbc665e6157d67b115896ffaf9a0e89`
+- SHA-1 `6a25625d108daec52413667aafcaa0441f6265c3` (the one `codesign` shows)
 
 **Why the PKG has a detached signature.** `installer -pkg` refuses a package whose embedded certificate is not trusted
 (it wants `-allowUntrusted`), and `productsign` will not use one. An unsigned package installs, so the self-signed key
