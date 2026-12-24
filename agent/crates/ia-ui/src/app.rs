@@ -349,6 +349,33 @@ mod mac_host {
         .unwrap_or(Preflight::Continue)
     }
 
+    /// Run the UI `f` as [`super::spawn`] does and report how it ended (`crate::uifail`): the
+    /// preflight before any window code, then `catch_unwind`. It never unwinds into the host,
+    /// which must go on serving the main thread; the serve loop turns `Failed` into a clean end,
+    /// so no session goes on without its visible notice.
+    fn guarded(f: impl FnOnce() -> eframe::Result<()>) -> UiEvent {
+        if let Err(why) = crate::uifail::preflight() {
+            tracing::warn!(%why, "the Desk UI could not start");
+            return UiEvent::Failed(why);
+        }
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            crate::uifail::panic_point();
+            f()
+        }));
+        match run {
+            Ok(Ok(())) => UiEvent::Closed,
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "the Desk UI failed");
+                UiEvent::Failed(e.to_string())
+            }
+            Err(payload) => {
+                let why = crate::uifail::panic_text(&*payload);
+                tracing::error!(%why, "the Desk UI panicked; the agent carries on without it");
+                UiEvent::Failed(format!("the UI stopped unexpectedly: {why}"))
+            }
+        }
+    }
+
     /// [`super::spawn`] on macOS: the same window, run by the main-thread host.
     pub fn spawn(req: ConsentRequest, emit: Emit) -> UiHandle {
         let (tx, rx) = channel();
@@ -357,8 +384,16 @@ mod mac_host {
         let keep: Arc<Mutex<KeepChoice>> = Arc::new(Mutex::new(KeepChoice::default()));
         let app_keep = keep.clone();
         let (done_tx, done_rx) = channel::<()>();
+        let host_gone = Arc::new(AtomicBool::new(false));
+        let gone = host_gone.clone();
         let job: Job = Box::new(move || {
             let emit: Rc<Emit> = Rc::new(emit);
+            if gone.load(Ordering::SeqCst) {
+                emit(UiEvent::Failed(
+                    "the main thread is no longer hosting windows".into(),
+                ));
+                return;
+            }
             let app_emit = emit.clone();
             let options = eframe::NativeOptions {
                 viewport: ViewportBuilder::default()
@@ -373,24 +408,27 @@ mod mac_host {
                 renderer: eframe::Renderer::Glow,
                 ..Default::default()
             };
-            let result = eframe::run_native(
-                CONSENT_TITLE,
-                options,
-                Box::new(move |cc| {
-                    crate::fonts::install(&cc.egui_ctx);
-                    if let Ok(mut g) = slot.lock() {
-                        *g = Some(cc.egui_ctx.clone());
-                    }
-                    Ok(Box::new(IaApp::new(req, rx, app_emit, app_keep)))
-                }),
-            );
-            match result {
-                Ok(()) => emit(UiEvent::Closed),
-                Err(e) => emit(UiEvent::Failed(e.to_string())),
-            }
+            let ended = guarded(move || {
+                eframe::run_native(
+                    CONSENT_TITLE,
+                    options,
+                    Box::new(move |cc| {
+                        crate::fonts::install(&cc.egui_ctx);
+                        if let Ok(mut g) = slot.lock() {
+                            *g = Some(cc.egui_ctx.clone());
+                        }
+                        Ok(Box::new(IaApp::new(req, rx, app_emit, app_keep)))
+                    }),
+                )
+            });
+            emit(ended);
             let _ = done_tx.send(());
         });
-        let _ = queue().0.send(job);
+        // The host has returned: the job comes back, and it only reports that no window opened.
+        if let Err(unsent) = queue().0.send(job) {
+            host_gone.store(true, Ordering::SeqCst);
+            (unsent.0)();
+        }
         let thread = std::thread::Builder::new()
             .name("ia-ui-watch".into())
             .spawn(move || {
@@ -402,6 +440,30 @@ mod mac_host {
             ctx: ctx_slot,
             thread,
             keep,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::uifail::{force_failure, ForcedFailure};
+
+        /// One test, in order: the seam is process-wide. No window opens (each start fails before
+        /// eframe, or the closure stands in for it).
+        #[test]
+        fn a_ui_that_cannot_run_reports_failed_and_the_host_goes_on() {
+            force_failure(Some(ForcedFailure::StartError));
+            let e = guarded(|| panic!("the preflight stops this"));
+            assert!(matches!(e, UiEvent::Failed(w) if w.contains("forced by a test")));
+
+            force_failure(Some(ForcedFailure::Panic));
+            let e = guarded(|| Ok(()));
+            assert!(matches!(e, UiEvent::Failed(w) if w.contains("stopped unexpectedly")));
+
+            force_failure(None);
+            let e = guarded(|| panic!("inside eframe"));
+            assert!(matches!(e, UiEvent::Failed(w) if w.contains("inside eframe")));
+            assert!(matches!(guarded(|| Ok(())), UiEvent::Closed));
         }
     }
 }

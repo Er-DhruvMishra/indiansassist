@@ -15,8 +15,11 @@
 // 6. checks the device row says `platform: macos`, online, and an `active` interactive state;
 // 7. asks for an unattended session, and checks the daemon handed it to the waiting worker (`auto_grant`), the worker
 //    read the blob, and the session reached the server from the worker;
-// 8. runs a read-only zsh playbook (sw_vers, uname -a) as a device action: done, exit 0, ranAs admin, the output
-//    seen on the device and never on the server (rule 9.7);
+//    before that, two sessions go to workers whose UI is made to fail (IA_DEV_UI_FAIL=start, then panic): each session
+//    ends as an error and the worker exits by itself, never sharing without its visible notice;
+// 8. creates a playbook while the device is connected and waits for the pushed catalogue, then runs it as a device
+//    action: a read-only zsh (sw_vers, uname -a), done, exit 0, ranAs admin, the output seen on the device and never
+//    on the server (rule 9.7);
 // 9. kills the daemon outright and starts it again: watchdog_restarted is chained once; a clean stop removes the
 //    run marker;
 // 10. stops everything it started (only its own pids) and removes the root.
@@ -152,33 +155,34 @@ async function main() {
   );
   const t = await api.expect('POST', '/api/v1/tokens', { tier: 'p4_installed', typ: 'enrollment', maxDevices: 1, label: 'mac e2e' }, [201]);
   const cfg = await api.expect('GET', `/api/v1/devices/enroll-config?tokenId=${t.token.id}&groupId=${g.id}`);
-  // The catalogue entry exists before the device connects: its manifest arrives in device.hello.ok.
-  const pb = await api.expect(
-    'POST',
-    '/api/v1/orgs/current/playbooks',
-    { name: `Mac read-only ${sx}`, interpreter: process.env.E2E_MAC_PB_SHELL || 'zsh', body: 'sw_vers\nuname -a\n' },
-    [201],
-  );
   const enrollFile = `${root}/enroll.iaconfig`;
   writeFileSync(enrollFile, cfg.iaconfig, { mode: 0o600 });
   log('org', `group ${g.id}, token ${t.token.id}`);
 
-  const bin = resolve(target, 'debug');
+  const bin = process.env.E2E_MAC_BIN_DIR || resolve(target, 'debug');
   const daemon = start('daemon', `${bin}/ia-service`, ['--console', '--data-dir', root, '--enroll', enrollFile], { RUST_LOG: 'info' });
   await until('the daemon to enroll', async () => /device socket open/.test(logs.daemon), 60_000).catch((e) => {
     fail(`${e.message}\n--- daemon ---\n${logs.daemon.slice(-4000)}`);
   });
   log('daemon', `pid ${daemon.pid}, enrolled, socket ${root}/run/worker.sock`);
 
-  const worker = start(
-    'worker',
-    `${bin}/ia-desktop`,
-    ['--socket', `${root}/run/worker.sock`, '--dev-daemon', '--synthetic-capture', '--no-self-delete'],
-    { RUST_LOG: 'info', IA_ICE_LOOPBACK: '1' },
-  );
-  await until('the worker to be admitted', async () => /a worker is connected and waiting/.test(logs.daemon), 30_000).catch((e) => {
-    fail(`${e.message}\n--- daemon ---\n${logs.daemon.slice(-3000)}\n--- worker ---\n${logs.worker.slice(-3000)}`);
-  });
+  // The LaunchAgent stand-in: one process per session, as launchd restarts it.
+  const startWorker = async (env = {}) => {
+    const admitted = () => logs.daemon.split('a worker is connected and waiting').length;
+    const before = admitted();
+    logs.worker = '';
+    const p = start(
+      'worker',
+      `${bin}/ia-desktop`,
+      ['--socket', `${root}/run/worker.sock`, '--dev-daemon', '--synthetic-capture', '--no-self-delete'],
+      { RUST_LOG: 'info', IA_ICE_LOOPBACK: '1', ...env },
+    );
+    await until('the worker to be admitted', async () => admitted() > before, 30_000).catch((e) => {
+      fail(`${e.message}\n--- daemon ---\n${logs.daemon.slice(-3000)}\n--- worker ---\n${logs.worker.slice(-3000)}`);
+    });
+    return p;
+  };
+  let worker = await startWorker({ IA_DEV_UI_FAIL: 'start' });
   log('worker', `pid ${worker.pid}, admitted`);
 
   const devices = await api.expect('GET', '/api/v1/devices');
@@ -191,6 +195,24 @@ async function main() {
     return d.online !== false && state === 'active' ? d : null;
   }, 45_000);
   log('device', `${deviceId} platform ${dev.platform}, ${dev.osVersion}, interactive ${dev.interactive?.state ?? dev.interactiveState}`);
+
+  // No indicator, no sharing: a worker whose UI cannot start, or panics, ends its session as an error.
+  for (const how of ['start', 'panic']) {
+    if (how !== 'start') worker = await startWorker({ IA_DEV_UI_FAIL: how });
+    const o = await api.expect('POST', `/api/v1/devices/${deviceId}/sessions`, { unattended: true, reason: `mac e2e ui ${how}` }, [201, 202]);
+    const id = o.sessionId ?? o.id;
+    const ended = await until(`the session to end (ui ${how})`, async () => {
+      const s = await api.expect('GET', `/api/v1/sessions/${id}`);
+      return s.state === 'ended' ? s : null;
+    }, 30_000).catch((e) => fail(`${e.message}\n--- worker ---\n${logs.worker.slice(-4000)}`));
+    if (ended.endReason !== 'error') fail(`ui ${how}: the session ended as ${ended.endReason}`);
+    if (!/forced by a test/.test(logs.worker)) fail(`ui ${how}: the forced failure was not reached`);
+    const p = worker;
+    await until('the worker to exit', async () => p.exitCode !== null || p.signalCode !== null, 15_000);
+    if (p.signalCode) fail(`ui ${how}: the worker died of ${p.signalCode}`);
+    log('ui', `${how}: the session ended as error, the worker exited ${p.exitCode}`);
+  }
+  worker = await startWorker();
 
   const open = await api.expect('POST', `/api/v1/devices/${deviceId}/sessions`, { unattended: true, reason: 'mac e2e' }, [201, 202]);
   const sessionId = open.sessionId ?? open.id;
@@ -208,6 +230,14 @@ async function main() {
 
   // A read-only zsh playbook as a device action: run as root by the daemon (ranAs admin), exit 0. Rule 9.7 keeps the
   // output off the server; the dev daemon logs it, so the check reads it there.
+  // The playbook is created now, long after the device connected: `device.playbooks` brings it, with no reconnect.
+  const pb = await api.expect(
+    'POST',
+    '/api/v1/orgs/current/playbooks',
+    { name: `Mac read-only ${sx}`, interpreter: process.env.E2E_MAC_PB_SHELL || 'zsh', body: 'sw_vers\nuname -a\n' },
+    [201],
+  );
+  await until('the catalogue push', async () => /the playbook catalogue changed playbooks=[1-9]/.test(logs.daemon), 15_000);
   const actionsPath = `/api/v1/devices/${deviceId}/actions`;
   const q = await api.expect('POST', actionsPath, { kind: 'playbook_run', payload: { playbookId: pb.id, args: {}, requiresElevation: false } }, [202]);
   const done = await until('the playbook run to finish', async () => {
