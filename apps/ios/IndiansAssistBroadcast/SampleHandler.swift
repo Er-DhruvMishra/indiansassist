@@ -98,6 +98,9 @@ final class SampleHandler: RPBroadcastSampleHandler, PeerSessionEvents {
             save()
         case let .rebuildPeer(ice):
             gen += 1
+            // The next connection has a code of its own.
+            note.securityCode = nil
+            save()
             startPeer(ice: ice, restart: true)
         case let .refreshIce(ice):
             peer?.setIce(ice, restartIce: true)
@@ -122,6 +125,7 @@ final class SampleHandler: RPBroadcastSampleHandler, PeerSessionEvents {
             pollTimer?.cancel()
             socket?.close()
             note.state = "ended"
+            note.securityCode = nil
             save()
             finish(endMessage(info))
         }
@@ -143,6 +147,7 @@ final class SampleHandler: RPBroadcastSampleHandler, PeerSessionEvents {
 
     func established(sas: String) {
         note.state = "secured"
+        note.securityCode = SecCrypto.sasDisplay(sas)
         save()
     }
 

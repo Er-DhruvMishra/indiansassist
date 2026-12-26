@@ -90,6 +90,9 @@ public struct HandoffStore {
 public struct SessionNote: Codable, Equatable {
     public var state: String
     public var technician: String?
+    /// The six digits the person reads out so the technician can confirm the connection, "123 456"; only while the
+    /// session is secured, and never once it has ended.
+    public var securityCode: String?
     public var chat: [String]
     public var files: [String]
     /// A file the technician offered, waiting for Save or Decline (C §6.1 F4); nil otherwise.

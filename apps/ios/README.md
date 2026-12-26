@@ -53,7 +53,8 @@ hand-off the app writes after its consent screen. The code follows the Phase C r
 - the app **removes any leftover on launch and when the person picks "Use another code"**.
 
 What flows back to the app is the session summary (`SessionNote`: the state, the technician's display name, chat
-lines, received file names; never the code or a key). Chat is end-to-end encrypted in every other client (C section
+lines, received file names, and while the session is secured its six-digit security code for the person to read out;
+never the support code or a key). Chat is end-to-end encrypted in every other client (C section
 1.3), so the summary gets the same care (`SessionNoteStore`):
 
 - one file `session-note.json` in the App Group container, written with `FileProtectionType.complete` and

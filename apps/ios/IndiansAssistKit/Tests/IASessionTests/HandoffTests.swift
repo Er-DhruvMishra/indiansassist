@@ -88,7 +88,12 @@ final class HandoffTests: XCTestCase {
     func testANewSessionOverwritesTheLastNote() throws {
         let s = try noteStore()
         try s.write(SessionNote(state: "ended", technician: "Asha", chat: ["old secret"], files: ["old.txt"]))
+        var secured = SessionNote(state: "secured", technician: "Asha")
+        secured.securityCode = "123 456"
+        try s.write(secured)
+        XCTAssertEqual(s.load()?.securityCode, "123 456")
         try s.write(SessionNote(state: "connecting"))
+        XCTAssertNil(s.load()?.securityCode, "a new session starts without the last one's code")
         let note = s.load()
         XCTAssertEqual(note?.state, "connecting")
         XCTAssertEqual(note?.chat, [], "nothing of the last session remains")

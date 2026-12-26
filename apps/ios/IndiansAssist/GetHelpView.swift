@@ -49,6 +49,15 @@ struct GetHelpView: View {
                 if let note = model.note {
                     Section("Session") {
                         Text(note.technician.map { "\(note.state.capitalized) with \($0)" } ?? note.state.capitalized)
+                        if let code = note.securityCode {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Security code").font(.footnote).foregroundStyle(.secondary)
+                                Text(code).font(.title2.monospacedDigit().bold())
+                                    .accessibilityLabel(code.map(String.init).joined(separator: " "))
+                                Text("Read it out if the technician asks. If theirs is different, stop sharing.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
                         ForEach(note.chat, id: \.self) { Text($0) }
                         ForEach(note.files, id: \.self) { Label($0, systemImage: "doc") }
                         Button("Dismiss summary", role: .destructive) { model.dismissNote() }
